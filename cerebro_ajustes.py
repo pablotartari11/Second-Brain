@@ -196,7 +196,7 @@ CAMPOS = {
 }
 
 ATAJOS = (  # (clave, texto del menú, opcional, valor por defecto)
-    ("tecla_activar", "Activar la escucha (igual que decir la palabra de activación)", False, "<ctrl>+<alt>+<space>"),
+    ("tecla_activar", "Activar la escucha (como la palabra de activación)", False, "<ctrl>+<alt>+<space>"),
     ("tecla_texto", "Abrir / cerrar el modo texto", False, "<ctrl>+<alt>+t"),
     ("tecla_detener", "Cortar la voz y cerrar la sesión", True, None),
     ("tecla_ajustes", "Abrir esta configuración", True, None),
@@ -324,7 +324,8 @@ def fijar_inicio_windows(activo, script):
     ejecutable = pythonw if pythonw.exists() else Path(sys.executable)
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN, 0, winreg.KEY_SET_VALUE) as k:
         if activo:
-            winreg.SetValueEx(k, _NOMBRE_RUN, 0, winreg.REG_SZ, f'"{ejecutable}" "{Path(script).resolve()}"')
+            winreg.SetValueEx(k, _NOMBRE_RUN, 0, winreg.REG_SZ, f'"{sys.executable}"' if getattr(sys, "frozen", False)
+                              else f'"{ejecutable}" "{Path(script).resolve()}"')
         else:
             try:
                 winreg.DeleteValue(k, _NOMBRE_RUN)
@@ -335,7 +336,8 @@ def fijar_inicio_windows(activo, script):
 
 def reiniciar():
     """Lanza otra copia del programa (el que llama debe cerrarse enseguida)."""
-    subprocess.Popen([sys.executable] + sys.argv)
+    args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv     # el .exe ya es el programa
+    subprocess.Popen([sys.executable] + args)
 
 
 def abrir_carpeta(ruta):
@@ -380,10 +382,10 @@ def voces_conocidas():
 
 try:
     from PySide6.QtCore import QTimer, Qt, Signal
-    from PySide6.QtGui import QColor, QKeySequence, QPalette
-    from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QKeySequenceEdit,
+    from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPalette
+    from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QKeySequenceEdit,
                                    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
-                                   QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                                   QPushButton, QScrollArea, QSlider, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
     HAY_QT = True
 except ImportError:
     HAY_QT = False
@@ -391,23 +393,72 @@ except ImportError:
 
 if HAY_QT:
 
+    # Misma estética que la caja de escribir del panel: blanco, borde violeta y todo redondeado.
+    ANCHO, ALTO = 400, 500
+    ESTILO = """
+    #tarjeta { background: white; border: 3px solid #7a7cff; border-radius: 24px; }
+    QWidget { color: #111; font-size: 13px; }
+    QScrollArea, QStackedWidget, #pagina { background: transparent; border: none; }
+    #titulo { font-size: 16px; font-weight: 600; }
+    #nota { color: #6b6b76; font-size: 12px; }
+    #error { color: #d33; font-size: 12px; }
+    QPushButton { background: #efefff; border: none; border-radius: 14px; padding: 6px 12px; min-height: 16px; }
+    QPushButton:hover { background: #dedeff; }
+    QPushButton:focus { border: 2px solid #7a7cff; padding: 4px 10px; }
+    QPushButton:checked, QPushButton#principal { background: #7a7cff; color: white; }
+    QPushButton:disabled { color: #999; }
+    QPushButton#cerrar { background: transparent; font-size: 18px; padding: 0; min-width: 28px; min-height: 28px; }
+    QPushButton#cerrar:hover { background: #efefff; }
+    QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
+        background: white; border: 2px solid #d5d5ff; border-radius: 12px; padding: 4px 8px;
+        selection-background-color: #bcbdff; selection-color: #111; }
+    QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: #7a7cff; }
+    QComboBox QLineEdit, QSpinBox QLineEdit, QKeySequenceEdit QLineEdit:!focus { padding: 0; }
+    QComboBox QLineEdit, QSpinBox QLineEdit { border: none; }
+    QComboBox::drop-down { border: none; width: 22px; }
+    QKeySequenceEdit QLineEdit { border-radius: 8px; min-height: 18px; }
+    QComboBox QAbstractItemView { background: white; selection-background-color: #dedeff; selection-color: #111; }
+    QSlider::groove:horizontal { height: 4px; background: #d5d5ff; border-radius: 2px; }
+    QSlider::sub-page:horizontal { background: #7a7cff; border-radius: 2px; }
+    QSlider::handle:horizontal { width: 16px; margin: -6px 0; border-radius: 8px; background: #7a7cff; }
+    QCheckBox::indicator { width: 14px; height: 14px; border: 2px solid #7a7cff; border-radius: 5px; background: white; }
+    QCheckBox::indicator:checked { background: #7a7cff; }
+    QCheckBox::indicator:disabled { border-color: #ccc; }
+    QScrollBar:vertical { width: 6px; background: transparent; }
+    QScrollBar::handle:vertical { background: #c4c4ff; border-radius: 3px; min-height: 30px; }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
+    QMessageBox { background: white; }
+    QToolTip { background: white; color: #111; border: 1px solid #7a7cff; }
+    """
+
+    def _estilo():
+        """ESTILO más la flecha de las listas: Qt la pide como archivo, así que se crea uno chiquito."""
+        flecha = sc.CARPETA / "flecha.svg"
+        try:
+            sc.CARPETA.mkdir(parents=True, exist_ok=True)
+            flecha.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6">'
+                              '<path d="M1 1l4 4 4-4" fill="none" stroke="#7a7cff" stroke-width="2"/></svg>',
+                              encoding="utf-8")
+        except OSError as e:
+            sc.log_error(e)
+        return ESTILO + 'QComboBox::down-arrow { image: url("%s"); }' % flecha.as_posix()
+
     def _nota(texto):
-        """Texto de ayuda: el color del texto un poco atenuado hacia el fondo (se lee en tema claro y oscuro)."""
+        """Texto de ayuda, atenuado."""
         l = QLabel(texto)
         l.setWordWrap(True)
-        pal = l.palette()
-        t, f = pal.color(QPalette.WindowText), pal.color(QPalette.Window)
-        pal.setColor(QPalette.WindowText, QColor((t.red() * 6 + f.red() * 4) // 10,
-                                                 (t.green() * 6 + f.green() * 4) // 10,
-                                                 (t.blue() * 6 + f.blue() * 4) // 10))
-        l.setPalette(pal)
+        l.setObjectName("nota")
         return l
 
     def _form():
         w = QWidget()
+        w.setObjectName("pagina")
         f = QFormLayout(w)
+        f.setContentsMargins(2, 2, 8, 2)
+        f.setVerticalSpacing(8)
+        f.setRowWrapPolicy(QFormLayout.WrapAllRows)       # ventana angosta: etiqueta arriba, control abajo
         f.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        f.setLabelAlignment(Qt.AlignRight)
         return w, f
 
     class CampoAtajo(QWidget):
@@ -416,15 +467,17 @@ if HAY_QT:
         def __init__(self, valor, defecto, opcional):
             super().__init__()
             self.defecto, self.opcional = defecto, opcional
-            lay = QHBoxLayout(self)
-            lay.setContentsMargins(0, 0, 0, 0)
+            caja = QVBoxLayout(self)
+            caja.setContentsMargins(0, 0, 0, 0)
+            lay = QHBoxLayout()
+            caja.addLayout(lay)
             self.edit = QKeySequenceEdit()
             if hasattr(self.edit, "setMaximumSequenceLength"):
                 self.edit.setMaximumSequenceLength(1)
-            self.edit.setMinimumWidth(190)
+            self.edit.setMinimumWidth(120)
             if hasattr(self.edit, "setPlaceholderText"):
                 self.edit.setPlaceholderText("Haz clic y aprieta las teclas")
-            lay.addWidget(self.edit)
+            lay.addWidget(self.edit, 1)
             b = QPushButton("Restablecer")
             b.clicked.connect(lambda: self.poner(self.defecto))
             lay.addWidget(b)
@@ -433,8 +486,9 @@ if HAY_QT:
                 q.clicked.connect(lambda: self.poner(None))
                 lay.addWidget(q)
             self.aviso = QLabel()
-            self.aviso.setStyleSheet("color: #d33;")
-            lay.addWidget(self.aviso, 1)
+            self.aviso.setObjectName("error")
+            self.aviso.setWordWrap(True)
+            caja.addWidget(self.aviso)
             self.poner(valor)
             self.edit.keySequenceChanged.connect(lambda *_: self._revisar())
 
@@ -462,6 +516,7 @@ if HAY_QT:
             e = self.error()
             self.aviso.setText("⚠ " + e.split(" —")[0].split(".")[0] if e else "")
             self.aviso.setToolTip(e or "")
+            self.aviso.setVisible(bool(e))
 
     class VentanaAjustes(QDialog):
         """El menú de configuración. `guardado(antes, despues)` se emite al guardar, ya aplicado y escrito."""
@@ -473,13 +528,69 @@ if HAY_QT:
             self.w = {}
             self.antes = valores_actuales(gui)
             self.setWindowTitle("Segundo cerebro · Configuración")
-            self.setMinimumSize(640, 600)
-            self.tabs = QTabWidget()
-            for titulo, constructor in (("Atajos", self._tab_atajos), ("Personalidad", self._tab_personalidad),
-                                        ("Activación", self._tab_activacion), ("Voz", self._tab_voz),
-                                        ("Apariencia", self._tab_apariencia), ("Avanzado", self._tab_avanzado)):
-                self.tabs.addTab(constructor(), titulo)
+            self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+            self.setAttribute(Qt.WA_TranslucentBackground)
+            self.setStyleSheet(_estilo())
+
+            tarjeta = QFrame()
+            tarjeta.setObjectName("tarjeta")
+            fuera = QVBoxLayout(self)
+            fuera.setContentsMargins(0, 0, 0, 0)
+            fuera.addWidget(tarjeta)
+            lay = QVBoxLayout(tarjeta)
+            lay.setContentsMargins(14, 12, 14, 12)
+            lay.setSpacing(10)
+
+            cabecera = QHBoxLayout()
+            titulo_v = QLabel("Configuración")
+            titulo_v.setObjectName("titulo")
+            cerrar = QPushButton("×")
+            cerrar.setObjectName("cerrar")
+            cerrar.setToolTip("Cerrar sin guardar (Esc)")
+            cerrar.setAutoDefault(False)
+            cerrar.clicked.connect(self.reject)
+            cabecera.addWidget(titulo_v, 1)
+            cabecera.addWidget(cerrar)
+            lay.addLayout(cabecera)
+
+            # secciones: botones redondos en dos filas en vez de pestañas (no caben en una)
+            rejilla = QGridLayout()
+            rejilla.setSpacing(6)
+            self.paginas = QStackedWidget()
+            self.secciones = QButtonGroup(self)
+            for n, (titulo, constructor) in enumerate((
+                    ("Atajos", self._tab_atajos), ("Personalidad", self._tab_personalidad),
+                    ("Activación", self._tab_activacion), ("Voz", self._tab_voz),
+                    ("Apariencia", self._tab_apariencia), ("Avanzado", self._tab_avanzado))):
+                boton = QPushButton(titulo)
+                boton.setCheckable(True)
+                boton.setAutoDefault(False)
+                boton.setChecked(n == 0)
+                self.secciones.addButton(boton, n)
+                rejilla.addWidget(boton, n // 3, n % 3)
+                zona = QScrollArea()
+                zona.setWidgetResizable(True)
+                zona.setFrameShape(QFrame.NoFrame)
+                zona.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                zona.viewport().setAutoFillBackground(False)
+                pagina = constructor()
+                zona.setWidget(pagina)
+                pagina.setAutoFillBackground(False)
+                self.paginas.addWidget(zona)
+            self.secciones.idClicked.connect(self.paginas.setCurrentIndex)
+            lay.addLayout(rejilla)
+            lay.addWidget(self.paginas, 1)
+
+            for s in self.findChildren(QSpinBox):          # sin flechitas: se escribe o se usa la rueda
+                s.setButtonSymbols(QSpinBox.NoButtons)
+
+            # que los textos largos (micrófonos, voces) no ensanchen la ventana
+            for c in self.findChildren(QComboBox):
+                c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                c.setMinimumContentsLength(10)
+
             guardar = QPushButton("Guardar")
+            guardar.setObjectName("principal")
             guardar.setDefault(True)
             guardar.clicked.connect(self._guardar)
             cancelar = QPushButton("Cancelar")
@@ -488,12 +599,18 @@ if HAY_QT:
             fila.addStretch(1)
             fila.addWidget(cancelar)
             fila.addWidget(guardar)
-            lay = QVBoxLayout(self)
-            lay.addWidget(self.tabs)
             lay.addLayout(fila)
             senales.preferencias.connect(self._llenar_preferencias)
             senales.voz_lista.connect(self._voz_lista)
             motor.listar_preferencias()
+
+        def showEvent(self, e):
+            """Abajo a la derecha, igual que el círculo y el panel."""
+            g = QGuiApplication.primaryScreen().availableGeometry()
+            derecha, abajo = self.gui.MARGEN_PANEL
+            self.setFixedSize(ANCHO, min(ALTO, g.height() - abajo - 10))
+            self.move(g.right() + 1 - self.width() - derecha, g.bottom() + 1 - self.height() - abajo)
+            super().showEvent(e)
 
         def done(self, r):
             for sig, slot in ((self.senales.preferencias, self._llenar_preferencias),
@@ -511,7 +628,9 @@ if HAY_QT:
             for clave, texto, opcional, defecto in ATAJOS:
                 campo = CampoAtajo(self.antes.get(clave), defecto, opcional)
                 self.w[clave] = campo
-                f.addRow(texto + ":", campo)
+                etiqueta = QLabel(texto + ":")
+                etiqueta.setWordWrap(True)
+                f.addRow(etiqueta, campo)
             f.addRow(_nota("Haz clic en la casilla y aprieta la combinación que quieras. Los atajos funcionan en "
                            "todo el sistema, incluso con otro programa en primer plano; por eso se piden dos "
                            "teclas modificadoras (Ctrl, Alt, Mayús) más una tecla, o una tecla de función (F1–F12). "
@@ -684,12 +803,14 @@ if HAY_QT:
             f.addRow("Reconocimiento de voz:", self.w["whisper"])
             f.addRow(_nota("«base» es más rápido, «small» equilibrado, «medium» más preciso. "
                            "Este cambio necesita reiniciar."))
-            self.w["analisis"] = QCheckBox("Que piense un momento antes de responder (más preciso con fechas)")
+            self.w["analisis"] = QCheckBox("Pensar antes de responder")
             self.w["analisis"].setChecked(bool(a.get("analisis", True)))
             f.addRow(self.w["analisis"])
-            self.w["consola"] = QCheckBox("Mostrar detalles en la consola (tiempos, lo que entendió)")
+            f.addRow(_nota("Es más preciso con las fechas, pero tarda un poco más."))
+            self.w["consola"] = QCheckBox("Mostrar detalles en la consola")
             self.w["consola"].setChecked(bool(a.get("ver_texto", True) or a.get("mostrar_tiempos", True)))
             f.addRow(self.w["consola"])
+            f.addRow(_nota("Tiempos y lo que entendió."))
             self.w["inicio"] = QCheckBox("Iniciar con Windows")
             self.w["inicio"].setChecked(inicio_windows_activo())
             self.w["inicio"].setEnabled(os.name == "nt")

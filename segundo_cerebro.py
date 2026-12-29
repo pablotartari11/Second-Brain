@@ -850,6 +850,15 @@ def voces_instaladas():
         return []
 
 
+def rastro(paso):
+    """Anota cada paso en fallos.log; si la app se cierra de golpe, el último indica dónde fue."""
+    try:
+        with open(CARPETA / "fallos.log", "a", encoding="utf-8") as a:
+            a.write(f"{time.strftime('%H:%M:%S')} {paso}\n")
+    except Exception:
+        pass
+
+
 class Voz:
     def __init__(self):
         self._piper_voice()                      # si falta piper, falla aquí con un error claro
@@ -936,6 +945,7 @@ class Voz:
     def decir(self, texto):
         """Mientras suena una frase, ya se está sintetizando la siguiente."""
         import sounddevice as sd
+        rastro(f"respuesta del modelo lista ({len(texto)} letras); empieza la voz")
         if VER_TEXTO:
             print("Cerebro:", texto)
         t0 = time.time()
@@ -956,7 +966,10 @@ class Voz:
                 for f in frases:
                     if self._parar:
                         break
-                    poner(self._sintetizar(f))
+                    rastro("sintetizando frase")
+                    audio = self._sintetizar(f)
+                    rastro("frase sintetizada")
+                    poner(audio)
             except Exception as e:
                 log_error(e)
             finally:
@@ -973,8 +986,10 @@ class Voz:
                 break
             if self.primera is None:
                 self.primera = time.time() - t0
+            rastro(f"reproduciendo a {self.sr} Hz")
             sd.play(audio, self.sr)
             sd.wait()
+            rastro("reproduccion terminada")
         time.sleep(0.25)   # evita que el micrófono capte el final de mi voz
 
     def detener(self):
@@ -996,8 +1011,25 @@ class Voz:
 
 # ================================ OLLAMA ===================================
 
-def _descargar_modelo(nombre):
-    print(f"Descargando el modelo {nombre} (solo la primera vez)...")
+def buscar_ollama():
+    """La ruta de ollama. Recién instalado todavía no está en el PATH, por eso se mira también su carpeta."""
+    ruta = shutil.which("ollama")
+    if ruta:
+        return ruta
+    exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+    return str(exe) if os.name == "nt" and exe.exists() else None
+
+
+def instalar_ollama(avisar):
+    """Solo Windows: baja el instalador oficial y lo ejecuta mostrando nada más que la barra de progreso."""
+    avisar("Instalando Ollama (solo la primera vez). Puede tardar varios minutos.")
+    destino = Path(os.environ.get("TEMP", str(CARPETA))) / "OllamaSetup.exe"
+    urllib.request.urlretrieve("https://ollama.com/download/OllamaSetup.exe", destino)
+    subprocess.run([str(destino), "/SILENT", "/NORESTART"], check=True)
+
+
+def _descargar_modelo(nombre, avisar=print):
+    avisar(f"Descargando el modelo {nombre} (solo la primera vez, pesa varios GB o menos)...")
     req = urllib.request.Request(
         OLLAMA_URL + "/api/pull",
         data=json.dumps({"name": nombre, "stream": True}).encode(),
@@ -1011,12 +1043,12 @@ def _descargar_modelo(nombre):
                 continue
             if d.get("total") and d.get("completed"):
                 pct = int(d["completed"] * 100 / d["total"])
-                if pct != ultimo and pct % 5 == 0:
-                    print(f"  {pct}%")
+                if pct != ultimo and pct % 25 == 0:
+                    avisar(f"{nombre}: {pct}%")
                     ultimo = pct
 
 
-def preparar_ollama():
+def preparar_ollama(avisar=print):
     def vivo():
         try:
             http_json(OLLAMA_URL + "/api/tags", timeout=3)
@@ -1024,12 +1056,16 @@ def preparar_ollama():
         except Exception:
             return False
 
+    if not vivo() and os.name == "nt" and not buscar_ollama():
+        instalar_ollama(avisar)
+        time.sleep(5)                        # al terminar de instalarse arranca solo
+
     if not vivo():
         try:
             kw = {}
             if os.name == "nt":
                 kw["creationflags"] = 0x08000000  # sin ventana
-            subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL,
+            subprocess.Popen([buscar_ollama() or "ollama", "serve"], stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, **kw)
         except FileNotFoundError:
             raise RuntimeError("Falta Ollama. Instálalo desde https://ollama.com y vuelve a abrir esto.")
@@ -1043,7 +1079,7 @@ def preparar_ollama():
     nombres = [m["name"] for m in http_json(OLLAMA_URL + "/api/tags").get("models", [])]
     for modelo in (LLM_MODEL, EMBED_MODEL):
         if modelo not in nombres and f"{modelo}:latest" not in nombres:
-            _descargar_modelo(modelo)
+            _descargar_modelo(modelo, avisar)
     # calentar para que la primera respuesta sea rápida
     llamar_chat([{"role": "user", "content": "hola"}])
     embed(["hola"])

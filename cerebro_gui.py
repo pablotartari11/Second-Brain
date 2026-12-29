@@ -44,8 +44,21 @@ import time
 from collections import deque
 from difflib import SequenceMatcher
 
+# Como .exe no hay consola: lo que se imprimiría va a registro.log (algunas librerías fallan si no hay dónde).
+if getattr(sys, "frozen", False) and sys.stdout is None:
+    from pathlib import Path
+    _carpeta = Path.home() / ".segundo_cerebro"
+    _carpeta.mkdir(parents=True, exist_ok=True)
+    sys.stdout = sys.stderr = open(_carpeta / "registro.log", "w", encoding="utf-8", buffering=1)
+
 import cerebro_ajustes as aj
 import segundo_cerebro as sc
+
+# Si una librería nativa (voz, audio) tumba la app, Python deja aquí el detalle.
+import faulthandler
+sc.CARPETA.mkdir(parents=True, exist_ok=True)
+_fallos = open(sc.CARPETA / "fallos.log", "a", encoding="utf-8")
+faulthandler.enable(file=_fallos, all_threads=True)
 
 norm = sc.norm
 
@@ -87,7 +100,7 @@ FIN_PREFIJO = ("adios", "hasta luego", "chao", "nos vemos")
 CMD_TEXTO = ("modo texto", "quiero escribir", "escribeme", "dejame escribir", "voy a escribir", "pasemos a texto")
 CMD_VOZ = ("modo voz", "hablame", "quiero hablar", "vuelve a hablar", "ya puedes hablar")
 CMD_AJUSTES = ("configuracion", "ajustes", "abre la configuracion", "abre los ajustes", "abre ajustes",
-               "abrir configuracion", "abrir ajustes", "menu de configuracion")
+               "abre configuracion", "abrir configuracion", "abrir ajustes", "menu de configuracion")
 CMD_LEER = ("no hables", "no me hables", "solo texto", "quiero leer", "dejame leer", "solo leer")
 
 
@@ -234,8 +247,12 @@ class Motor:
 
     # ---------- arranque ----------
 
+    def _progreso(self, texto):
+        print(texto)
+        self.emisor.aviso.emit(texto)
+
     def cargar(self):
-        sc.preparar_ollama()
+        sc.preparar_ollama(self._progreso)
         self.mem = sc.Memoria()
         self.mem.reindexar()
         sc.personalidad_actual()
@@ -894,6 +911,7 @@ if HAY_QT:
         def on_vista(self, estado, sesion, entrada_texto, salida_texto):
             self.vista = (estado, sesion, entrada_texto, salida_texto)
             hay_orbe = estado in ("escuchando", "pensando", "hablando") and not entrada_texto
+            hay_orbe = hay_orbe and self.ventana is None      # la configuración ocupa esa misma esquina
             hay_panel = entrada_texto or (salida_texto and sesion)
             if sc.VER_TEXTO:
                 print(f"(pantalla: estado={estado} → círculo={'visible' if hay_orbe else 'oculto'}, "
@@ -965,6 +983,7 @@ if HAY_QT:
                 self.ventana.guardado.connect(self.on_guardado)
                 self.ventana.finished.connect(self._cerro_ajustes)
                 self.ventana.show()
+                self.orb.ocultar()
                 forzar_foco(self.ventana)
             except Exception as e:
                 sc.log_error(e)
@@ -976,6 +995,7 @@ if HAY_QT:
             if self.ventana is not None:
                 self.ventana.deleteLater()
                 self.ventana = None
+            self.on_vista(*self.vista)         # vuelve el círculo si había una sesión abierta
             self.recargar_atajos()             # con las teclas nuevas (o las de siempre si cancelaste)
 
         def on_guardado(self, antes, despues):
@@ -1052,7 +1072,26 @@ def instalar_aviso_de_errores():
     threading.excepthook = lambda a: registrar(a.exc_type, a.exc_value, a.exc_traceback)
 
 
+def autoprueba():
+    """Comprueba que el .exe lleve todo adentro (lo usa CREAR_EXE.bat)."""
+    try:
+        import ctranslate2, faster_whisper, numpy, onnxruntime, sounddevice  # noqa: F401
+        from faster_whisper.utils import get_assets_path
+        from pynput import keyboard  # noqa: F401
+        sc.Voz._piper_voice()
+        from piper_tts.phonemize_espeak import ESPEAK_DATA_DIR
+        assert (ESPEAK_DATA_DIR / "phontab").exists(), f"faltan los datos de la voz en {ESPEAK_DATA_DIR}"
+        assert HAY_QT and os.listdir(get_assets_path())
+    except Exception as e:
+        print("Falta algo:", repr(e))
+        sys.exit(1)
+    print("Todo incluido.")
+    sys.exit(0)
+
+
 def main():
+    if "--probar" in sys.argv:
+        autoprueba()
     if not HAY_QT:
         print("Falta PySide6. Instálalo con:  pip install PySide6 pynput")
         sys.exit(1)
